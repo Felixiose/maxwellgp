@@ -1,8 +1,4 @@
-from maxwellgp.gp import GaussianProcess, GaussianProcessPosterior
-from maxwellgp.kernel import MaxwellKernel
+from maxwellgp.gaussian import Gaussian
+from maxwellgp.planewaves import PlaneWaves, electric, magnetic, tangential
 
-__all__ = [
-    "GaussianProcess",
-    "GaussianProcessPosterior",
-    "MaxwellKernel",
-]
+__all__ = ["Gaussian", "PlaneWaves", "electric", "magnetic", "tangential"]

@@ -1,107 +1,65 @@
-import equinox as eqx
+"""Recover a known Maxwell field from noisy point values of E.
+
+The amplitude s and the noise level are fitted by maximum marginal likelihood,
+then the posterior is checked against the truth.
+"""
+
 import jax
 import jax.numpy as jnp
 import optax
 
-from maxwellgp import GaussianProcess, MaxwellKernel
-from maxwellgp.utils import normalize
+from maxwellgp import Gaussian, PlaneWaves, electric
 
 jax.config.update("jax_enable_x64", True)
 
 
-def get_ground_truth(X, wavenumber):
-    EE0s = jnp.array(
-        [[-2, 0, 1], [1, 1, 0], [1, -1, -1], [3, 2, 1], [-7, 2, 3]], dtype=jnp.float64
-    )
-    k0_dirs = jnp.array(
-        [[1, 0, 2], [0, 0, 1], [0, -1, 1], [-1, 1, 1], [0, 3, -2]], dtype=jnp.float64
-    )
-
-    k_norm = normalize(k0_dirs)
-    k_vecs = k_norm * wavenumber
-    phases = jnp.exp(1j * jnp.dot(X, k_vecs.T))
-    BB0s = jnp.cross(k_norm, EE0s)
-
-    E_tot = jnp.dot(phases, EE0s.astype(jnp.complex128))
-    B_tot = jnp.dot(phases, BB0s.astype(jnp.complex128))
-    return jnp.concatenate([E_tot, B_tot], axis=-1)
+def truth(X, wavenumber):
+    """A sum of five plane waves, E and B at X."""
+    k = jnp.array([[1, 0, 2], [0, 0, 1], [0, -1, 1], [-1, 1, 1], [0, 3, -2]], float)
+    k = k / jnp.linalg.norm(k, axis=1, keepdims=True)
+    E0 = jnp.array([[-2, 0, 1], [1, 1, 0], [1, -1, -1], [3, 2, 1], [-7, 2, 3]], float)
+    E0 = E0 - jnp.sum(E0 * k, axis=1, keepdims=True) * k  # transverse
+    phases = jnp.exp(1j * wavenumber * X @ k.T)
+    return jnp.concatenate([phases @ E0, phases @ jnp.cross(k, E0)], axis=-1)
 
 
 def main():
-    key = jax.random.PRNGKey(42)
-    k1, k2 = jax.random.split(key, 2)
-
+    key_x, key_noise = jax.random.split(jax.random.PRNGKey(42))
     wavenumber = 2.0 * jnp.pi
-    axis = jnp.linspace(-1, 1, 20, dtype=jnp.float64)
-    X1, X2, X3 = jnp.meshgrid(axis, axis, axis, indexing="ij")
-    X_total = jnp.stack([X1.ravel(), X2.ravel(), X3.ravel()], axis=-1)
+    pw = PlaneWaves.fibonacci(n_spectral=256, wavenumber=wavenumber)
 
-    y_truth_matrix = get_ground_truth(X_total, wavenumber)
+    X = jax.random.uniform(key_x, (100, 3), minval=-1.0, maxval=1.0)
+    sigma = 0.1
+    noise = sigma * jax.random.normal(key_noise, (100, 3, 2)) @ jnp.array([1.0, 1j])
+    y = truth(X, wavenumber)[:, :3] + noise / jnp.sqrt(2.0)
+    Phi = electric(pw.points(X))
 
-    n_train = 100
-    indices = jax.random.permutation(k1, X_total.shape[0])[:n_train]
-    X_train = X_total[indices]
-    y_train_flat = y_truth_matrix[indices].reshape(-1, 1)
+    def prior(log_s2):
+        return Gaussian.prior(jnp.full(pw.n_features, jnp.exp(log_s2) / pw.n_spectral))
 
-    kernel = MaxwellKernel(n_spectral=12, wavenumber=wavenumber, key=k2)
-    model = GaussianProcess(kernel, log_noise=-12.0)
+    def loss(theta):
+        log_s2, log_n2 = theta
+        return -prior(log_s2).log_marginal_likelihood(Phi, y, jnp.exp(log_n2))
 
-    lr_map, lr_gp = 2e-3, 5e-3
-    filter_spec = jax.tree.map(lambda _: "gp", model)
-    filter_spec = eqx.tree_at(
-        lambda m: m.kernel.feature_map,
-        filter_spec,
-        jax.tree.map(lambda _: "map", model.kernel.feature_map),
-    )
+    theta = jnp.array([0.0, -2.0])
+    opt = optax.adam(0.1)
+    state = opt.init(theta)
+    step = jax.jit(jax.value_and_grad(loss))
+    for _ in range(300):
+        value, grad = step(theta)
+        updates, state = opt.update(grad, state)
+        theta = optax.apply_updates(theta, updates)
+    log_s2, log_n2 = theta
+    print(f"fitted s = {jnp.exp(log_s2 / 2):.3f}, noise = {jnp.exp(log_n2 / 2):.4f} (true {sigma})")
 
-    optim = optax.multi_transform(
-        {
-            "map": optax.adam(lr_map),
-            "gp": optax.adam(lr_gp),
-        },
-        filter_spec,
-    )
-
-    params = eqx.filter(model, eqx.is_inexact_array)
-    opt_state = optim.init(params)
-
-    @eqx.filter_jit
-    def step(model, opt_state, X, y):
-        def loss_fn(m):
-            return m.nlml(X, y)
-
-        loss, grads = eqx.filter_value_and_grad(loss_fn)(model)
-        updates, new_opt_state = optim.update(grads, opt_state, model)
-        new_model = eqx.apply_updates(model, updates)
-
-        new_model = eqx.tree_at(
-            lambda m: m.kernel.log_weights,
-            new_model,
-            jnp.clip(new_model.kernel.log_weights, -20.0, 10.0),
-        )
-
-        return loss, new_model, new_opt_state
-
-    print(f"Training on {n_train} points...")
-    for i in range(1001):
-        loss_val, model, opt_state = step(model, opt_state, X_train, y_train_flat)
-
-        if i % 100 == 0:
-            noise_val = jnp.exp(model.log_noise)
-            post = model.condition(X_train, y_train_flat)
-            mu_train = post.mean(model.kernel.features(X_train))
-            train_rmse = jnp.sqrt(jnp.mean((mu_train.real - y_train_flat.real) ** 2))
-            print(
-                f"[{i:04d}] NLML: {loss_val.item():.4e} | "
-                f"eps: {noise_val:.2e} | Train RMSE: {train_rmse:.4e}"
-            )
-
-    post = model.condition(X_train, y_train_flat)
-    mu_flat = post.mean(model.kernel.features(X_total))
-    mu_matrix = mu_flat.reshape(X_total.shape[0], 6)
-    diff = mu_matrix - y_truth_matrix
-    rmse_complex = jnp.sqrt(jnp.mean((diff.conj() * diff).real))
-    print(f"\nFinal RMSE (Complex): {rmse_complex.item():.4e}")
+    post = prior(log_s2).condition(Phi, y, jnp.exp(log_n2))
+    axis = jnp.linspace(-1.0, 1.0, 12)
+    Xq = jnp.stack(jnp.meshgrid(axis, axis, axis), axis=-1).reshape(-1, 3)
+    Pq = pw.points(Xq)
+    err = jnp.abs(post.mean(Pq) - truth(Xq, wavenumber))
+    std = jnp.sqrt(post.var(Pq))
+    print(f"relative error {jnp.linalg.norm(err) / jnp.linalg.norm(truth(Xq, wavenumber)):.3e}")
+    print(f"predicted std / actual error {jnp.sqrt(jnp.mean(std**2) / jnp.mean(err**2)):.2f}")
 
 
 if __name__ == "__main__":

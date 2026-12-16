@@ -13,15 +13,20 @@ package.
 
 ## Public API
 
-- `MaxwellKernel(n_spectral, wavenumber, trace=..., key=...)` plane-wave feature
-  map; `trace="tangential"` conditions on the tangential trace.
-- `GaussianProcess(kernel, log_noise=...)` the regression core: marginal
-  likelihood (`nlml`) and `condition(X, Y)`.
-- `GaussianProcessPosterior` posterior `mean`, `cov`, `var` given feature
-  evaluations.
+- `PlaneWaves.fibonacci(n_spectral, wavenumber)`, or `PlaneWaves(directions,
+  wavenumber)`: the atoms of the prior, two polarizations per direction.
+  `points(X)` gives the Dirac currents at `X`, the values of E and B of every
+  feature, `(F, N, 6)`.
+- `electric`, `magnetic`, `tangential(E, normals)`: functionals as linear maps of
+  point values. Any linear functional of the field is an array `(F, ...)`.
+- `Gaussian`: a Gaussian over the feature weights in information form, the prior
+  (`Gaussian.prior(weights)`) and every posterior alike: `condition`, `mean`,
+  `var`, `cov`, `sample` and `log_marginal_likelihood`, each on functionals.
+  Conditioning adds to the precision, so batches condition one after another.
 
-A field point is a 3-vector; conditioning points carry a normal (a 6-vector,
-position and normal stacked). The model predicts the 6-vector field `[E, B]`.
+The default density weighs each feature with `s**2 / n_spectral`; the amplitude
+`s` and the noise are fitted by maximum marginal likelihood with JAX (see the
+example).
 
 ## Requirements
 
@@ -33,9 +38,9 @@ position and normal stacked). The model predicts the 6-vector field `[E, B]`.
 uv run python examples/basic.py
 ```
 
-`examples/basic.py` fits a known plane-wave superposition from sampled points and
-reports the recovered-field RMSE, exercising the kernel, marginal-likelihood
-training, and posterior mean.
+`examples/basic.py` recovers a known plane-wave superposition from noisy point
+values of E, fits the amplitude and the noise by maximum marginal likelihood,
+and reports the error and the calibration of the posterior.
 
 ## Development
 
