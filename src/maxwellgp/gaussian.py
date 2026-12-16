@@ -94,6 +94,35 @@ class Gaussian(eqx.Module):
     def logdet_precision(self) -> Float[Array, ""]:
         return 2.0 * jnp.sum(jnp.log(jnp.diagonal(self.chol).real))
 
+    def evidence(self, Phi: Array, y: Array):
+        """log p(y) as a function of `(scale, noise)`, the covariance scaled by `scale`.
+
+        For y the values of the functionals `Phi` plus white noise of variance `noise`,
+        the data covariance is scale T^H T + noise I, with T the features whitened by
+        this Gaussian. One SVD of T^H diagonalizes it for every (scale, noise) at once
+        (the evidence framework of Bayesian linear regression), so each evaluation is
+        closed form and cheap; every term of the data part is positive, so nothing
+        cancels when the noise is far below the data. Complex proper Gaussian, summed
+        over the columns; the mean stays unscaled.
+        """
+        P, Y = _flat(Phi), _columns(y, Phi)
+        M, J = Y.shape
+        Y = Y - P.conj().T @ self.weights_mean.reshape(P.shape[0], -1)
+        T = jax.scipy.linalg.solve_triangular(self.chol, P, lower=True)
+        V, s, _ = jnp.linalg.svd(T.conj().T, full_matrices=False)
+        c = V.conj().T @ Y
+        c2 = jnp.sum(jnp.abs(c) ** 2, axis=1)
+        perp = jnp.sum(jnp.abs(Y - V @ c) ** 2)
+        s2, r = s**2, s.shape[0]
+
+        def log_evidence(scale, noise):
+            d = noise + scale * s2
+            quad = perp / noise + jnp.sum(c2 / d)
+            logdet = (M - r) * jnp.log(noise) + jnp.sum(jnp.log(d))
+            return -(quad + J * (logdet + M * jnp.log(jnp.pi)))
+
+        return log_evidence
+
     def log_marginal_likelihood(
         self, Phi: Array, y: Array, noise: float | Array
     ) -> Float[Array, ""]:
