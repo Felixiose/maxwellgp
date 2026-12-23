@@ -12,5 +12,6 @@ def fibonacci_sphere(n: UInt, dtype=jnp.float64) -> Float[Array, "n 3"]:
     return jnp.stack([r * jnp.cos(theta), r * jnp.sin(theta), z], axis=-1)
 
 
-def normalize(v: Array, axis: int = 1, eps: float = 1e-12) -> Array:
-    return v / (jnp.linalg.norm(v, axis=axis, keepdims=True) + eps)
+def normalize(v: Array, axis: int = 1) -> Array:
+    """Unit vectors along nonzero `v`. No epsilon in the norm: it would shift the wavenumber."""
+    return v / jnp.linalg.norm(v, axis=axis, keepdims=True)
