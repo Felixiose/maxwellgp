@@ -50,9 +50,8 @@ class PlaneWaves(eqx.Module):
         e1 = normalize(jnp.cross(kdirs, pivot))
         e2 = normalize(jnp.cross(kdirs, e1))
         pols = jnp.stack([e1, e2], axis=1)  # (N_s, 2, 3)
-        k_cross_pol = jnp.cross(self.wavenumber * kdirs[:, None, :], pols)
-        E0 = -k_cross_pol
-        B0 = jnp.cross(kdirs[:, None, :], k_cross_pol)
+        E0 = -jnp.cross(self.wavenumber * kdirs[:, None, :], pols)
+        B0 = jnp.cross(kdirs[:, None, :], E0)  # Faraday's law for exp(-i omega t), omega = |k|
         return jnp.concatenate([E0, B0], axis=-1).reshape(-1, 6).astype(jnp.complex128)
 
     def points(self, X: Float[Array, "N 3"]) -> Complex[Array, "F N 6"]:

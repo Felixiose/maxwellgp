@@ -2,7 +2,7 @@
 
 A Gaussian process (GP) framework for modeling 3D time-harmonic electromagnetic
 fields constrained by Maxwell's equations, built on JAX. The prior is an
-Ehrenpreis-Palamodov plane-wave feature map, so every sample and the posterior
+polarized plane-wave feature map, so every sample and the posterior
 mean satisfy the homogeneous Maxwell system exactly; only the data (boundary or
 interior field observations) are fit.
 
